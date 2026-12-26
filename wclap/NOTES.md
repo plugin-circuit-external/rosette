@@ -28,6 +28,7 @@ In the engine:
 - A change of the tempo or of the block size isn't taken for a jump, which cut the notes off.
 - The second instrument channel is channel 2. It was channel 1, like the first.
 - Notes above 127, which the highest octaves reach, are left out.
+- Sheets of any length play. The original stopped after 4096 events, half as many notes, and could leave some hanging.
 - The audio thread doesn't allocate.
 - Fractions of a beat are calculated with 64 bits, and damaged states give an empty sheet instead of a crash.
 
@@ -37,4 +38,5 @@ In the editor: a note that a key plays ends when the editor closes, and notes fr
 that is only edited and shown. The silent audio output is left out. System exclusive messages don't reach the plugin.
 
 The double flat and double sharp come from Noto Music: the editor's own font lacks them, and a page has no system fonts.
-As in the original, the three switches aren't saved with the session, and there is one channel with three columns.
+The switches Step Input, MIDI Input and Use Velocity are saved with the session, which the original doesn't do. Its states still load, and
+it still loads the new ones. As in the original, there is one channel with three columns.

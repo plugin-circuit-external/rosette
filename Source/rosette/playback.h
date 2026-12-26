@@ -22,6 +22,7 @@
 #include <atomic>
 #include <bitset>
 #include <cstring>
+#include <vector>
 
 #include "sheet.h"
 #include "address.h"
@@ -60,19 +61,14 @@ struct PlaybackEvent {
     juce::MidiMessage midiEvent{};
 };
 
-constexpr int PLAYBACK_CAPACITY = 4096;
-
 struct PlaybackEventList {
     std::size_t size{};
     std::uint32_t version{};
-    std::array<PlaybackEvent, PLAYBACK_CAPACITY> data{};
+    std::vector<PlaybackEvent> data{};
     
-    bool push(const PlaybackEvent& ev) {
-        if (size >= PLAYBACK_CAPACITY) {
-            return false;
-        }
-        data[size++] = ev;
-        return true;
+    void push(const PlaybackEvent& ev) {
+        data.push_back(ev);
+        size = data.size();
     }
     
     const PlaybackEvent &at(std::size_t index) const {

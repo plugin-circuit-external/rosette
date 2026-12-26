@@ -517,7 +517,7 @@ void RosetteAudioProcessor::updatePlaybackData() {
     
     auto pbEvents = std::make_unique<roset::PlaybackEventList>();
     for (const auto &ev : events) {
-        if (!pbEvents->push(ev)) break;
+        pbEvents->push(ev);
     }
     
     // Moving the cursor saves a state, too: only a change of the notes may interrupt them

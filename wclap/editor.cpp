@@ -51,7 +51,7 @@ struct App final
             startTime = timeMs;
 
         // Without an answer from the module after a second, it shows the defaults
-        if (editor == nullptr ? (bridge->getSnapshotsReceived() > 0 && switches.has_value()) || timeMs - startTime > 1000.0 : stateLoaded)
+        if (editor == nullptr ? bridge->getSnapshotsReceived() > 0 || timeMs - startTime > 1000.0 : stateLoaded)
             createEditor();
 
         const auto changed = juce::webclap::tick (timeMs);
@@ -77,10 +77,6 @@ private:
         {
             processor->editorBeingDeleted (editor.get()); // as a plugin wrapper does
             editor.reset();
-        }
-        else if (switches.has_value())
-        {
-            setSwitches (processor->getPluginData().editorState, *switches);
         }
 
         stateLoaded = false;
@@ -119,13 +115,6 @@ private:
         while (processor->getMidiOutMessageBuffer()->pop (note))
             bridge->sendPluginFrame (kPlay, note.getRawData(), (size_t) note.getRawDataSize());
 
-        const auto now = getSwitches (processor->getPluginData().editorState);
-        if (switches != now)
-        {
-            switches = now;
-            bridge->sendPluginFrame (kSwitches, &now, 1);
-        }
-
         if (timeMs - lastCompared < 50.0)
             return;
         lastCompared = timeMs;
@@ -148,14 +137,9 @@ private:
             std::memcpy (&message, payload, sizeof (message));
             processor->getMidiMessageBuffer()->push (std::move (message));
         }
-        else if (type == kSwitches && size == 1 && editor == nullptr)
-        {
-            switches = *payload;
-        }
     }
 
     juce::MemoryBlock known;
-    std::optional<juce::uint8> switches;
     double lastCompared = 0.0;
     bool stateLoaded = false;
     int lastWidth = 0, lastHeight = 0;

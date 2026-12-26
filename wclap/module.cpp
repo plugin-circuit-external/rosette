@@ -20,11 +20,7 @@ struct Page final : wclap_juce::PageExtension
     void receive (juce::AudioProcessor& processor, std::uint8_t type, const void* payload, std::size_t size) override
     {
         const auto* bytes = static_cast<const std::uint8_t*> (payload);
-        if (type == kSwitches && size == 1)
-        {
-            switches = *bytes;
-        }
-        else if (type == kPlay && size == 3 && bytes[1] < 128 && bytes[2] < 128)
+        if (type == kPlay && size == 3 && bytes[1] < 128 && bytes[2] < 128)
         {
             const auto isOn = (bytes[0] & 0xf0) == 0x90 && bytes[2] > 0;
             if (isOn || (bytes[0] & 0xf0) == 0x80)
@@ -43,10 +39,7 @@ struct Page final : wclap_juce::PageExtension
         const auto isFirst = std::exchange (justOpened, false);
         lastUpdate = juce::Time::getMillisecondCounter();
         if (isFirst)
-        {
             endPlayedNote (processor); // of a page that is gone
-            send (kSwitches, &switches, 1);
-        }
 
         roset::MidiMessage message;
         while (processor.getMidiMessageBuffer()->pop (message))
@@ -88,7 +81,6 @@ private:
     }
 
     roset::HostPlaybackState sent {};
-    std::uint8_t switches = getSwitches ({});
     std::atomic<int> playedNote { -1 };
     juce::uint32 lastUpdate = 0;
     bool justOpened = false;

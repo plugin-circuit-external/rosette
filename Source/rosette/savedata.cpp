@@ -91,6 +91,15 @@ bool PluginData::readBlocks(juce::MemoryBlock& data) {
             }
             editorState.octave = std::clamp(stream.readInt(), 0, 11);
             editorState.instrument = std::clamp(stream.readInt(), 0, 127);
+        } else if (std::strncmp(header, "SWIT", 4) == 0) {
+            if (blockSize != 8) {
+                return false;
+            }
+            auto switches = stream.readInt();
+            stream.readInt();
+            editorState.enableStepInput = (switches & 1) != 0;
+            editorState.enableMidiStepInput = (switches & 2) != 0;
+            editorState.enableMidiVelocityInput = (switches & 4) != 0;
         } else if (std::strncmp(header, "CURS", 4) == 0) {
             if (blockSize != 12) {
                 return false;
@@ -214,6 +223,12 @@ void PluginData::saveState(juce::MemoryBlock& data) {
     stream.writeInt(8);
     stream.writeInt(editorState.octave);
     stream.writeInt(editorState.instrument);
+
+    // With 8 bytes older versions, which don't know this block, still find the next one
+    stream.write("SWIT", 4);
+    stream.writeInt(8);
+    stream.writeInt((editorState.enableStepInput ? 1 : 0) | (editorState.enableMidiStepInput ? 2 : 0) | (editorState.enableMidiVelocityInput ? 4 : 0));
+    stream.writeInt(0);
 
     stream.write("CURS", 4);
     stream.writeInt(12);
