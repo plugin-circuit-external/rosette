@@ -38,11 +38,21 @@ RosetteAudioProcessorEditor::RosetteAudioProcessorEditor (RosetteAudioProcessor&
     m_font = new juce::Font(editorFont.withHeight(13));
     
     setupComponents();
+    
+    // What was played while there was no editor isn't step input
+    auto midiBuffer = getProcessor()->getMidiMessageBuffer();
+    roset::MidiMessage msg;
+    while (midiBuffer->pop(msg)) {}
+    
     startTimerHz(60);
 }
 
 RosetteAudioProcessorEditor::~RosetteAudioProcessorEditor()
 {
+    auto &temp = getTemp();
+    if (temp.lastMonitoredNote.hasValue()) {
+        queueOutgoingMidiMessage(juce::MidiMessage::noteOff(1, *temp.lastMonitoredNote));
+    }
     delete(m_font);
 }
 
@@ -190,7 +200,10 @@ bool RosetteAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
 
         if (addr.type == roset::Scope::NOTE) {
             if (config.noteKeyMap.contains(c)) {
-                insertEvent(roset::SheetEvent::note(getNoteNumberInCurrentOctave(config.noteKeyMap[c]), getState().instrument), true, true);
+                auto noteNumber = getNoteNumberInCurrentOctave(config.noteKeyMap[c]);
+                if (noteNumber < 128) {
+                    insertEvent(roset::SheetEvent::note(noteNumber, getState().instrument), true, true);
+                }
                 return true;
             } else if (c == '1') {
                 insertEvent(roset::SheetEvent::off(), true, true);
@@ -790,12 +803,12 @@ void RosetteAudioProcessorEditor::insertEvent(const roset::SheetEvent &event, bo
         auto &temp = getTemp();
         if ((event.type == roset::EventType::Off || event.type == roset::EventType::Note) && temp.lastMonitoredNote.hasValue()) {
             auto note = *temp.lastMonitoredNote;
-            queueOutgoingMidiMessage(juce::MidiMessage::noteOff(0, note));
+            queueOutgoingMidiMessage(juce::MidiMessage::noteOff(1, note));
             temp.lastMonitoredNote = {};
         }
         
         if (event.type == roset::EventType::Note) {
-            queueOutgoingMidiMessage(juce::MidiMessage::noteOn(0, event.noteNumber, 1.0f));
+            queueOutgoingMidiMessage(juce::MidiMessage::noteOn(1, event.noteNumber, 1.0f));
             temp.lastMonitoredNote = event.noteNumber;
         }
     }
@@ -956,7 +969,7 @@ void RosetteAudioProcessorEditor::playbackStateChanged(bool newVal) {
     
     if (temp.lastMonitoredNote.hasValue()) {
         auto note = *temp.lastMonitoredNote;
-        queueOutgoingMidiMessage(juce::MidiMessage::noteOff(0, note));
+        queueOutgoingMidiMessage(juce::MidiMessage::noteOff(1, note));
         temp.lastMonitoredNote = {};
     }
 }

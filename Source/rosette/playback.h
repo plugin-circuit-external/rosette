@@ -17,6 +17,11 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bitset>
+#include <cstring>
 
 #include "sheet.h"
 #include "address.h"
@@ -59,6 +64,7 @@ constexpr int PLAYBACK_CAPACITY = 4096;
 
 struct PlaybackEventList {
     std::size_t size{};
+    std::uint32_t version{};
     std::array<PlaybackEvent, PLAYBACK_CAPACITY> data{};
     
     bool push(const PlaybackEvent& ev) {
@@ -72,6 +78,13 @@ struct PlaybackEventList {
     const PlaybackEvent &at(std::size_t index) const {
         return data[index];
     }
+    
+    bool hasSameEvents(const PlaybackEventList &other) const {
+        return size == other.size && std::equal(data.begin(), data.begin() + size, other.data.begin(), [](const PlaybackEvent &a, const PlaybackEvent &b) {
+            return a.ppq == b.ppq && a.midiEvent.getRawDataSize() == b.midiEvent.getRawDataSize()
+                && std::memcmp(a.midiEvent.getRawData(), b.midiEvent.getRawData(), a.midiEvent.getRawDataSize()) == 0;
+        });
+    }
 };
 
 using ChannelNote = point<NoteNumber, ChannelIndex>;
@@ -81,13 +94,16 @@ struct PlaybackData {
 };
 
 struct PlaybackState {
-    std::atomic<bool> eventsInvalidated{};
+    std::uint32_t eventsVersion{};
+    std::atomic<bool> endNotes{};
+    std::array<std::bitset<128>, 16> soundingNotes{};
     
     bool isPlaying{};
     bool needsResync{};
     std::size_t listPos{};
     juce::SortedSet<ChannelNote> activeNotes{};
     PPQ lastPPQ{};
+    PPQ lastBeatLength{};
 };
 
 struct NoteColControl {

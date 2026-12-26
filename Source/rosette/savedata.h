@@ -60,6 +60,7 @@ struct PluginData {
     
     void readState(juce::MemoryBlock& data);
     void saveState(juce::MemoryBlock& data);
+    bool readBlocks(juce::MemoryBlock& data);
     
     void reset();
 };

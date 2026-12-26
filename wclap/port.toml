@@ -1,0 +1,40 @@
+version = "0.0.1"
+title = "rosette"
+description = "Tracker that sends MIDI notes"
+authors = ["Maddie Lim"]
+license = "GPL-3.0-or-later"
+
+[upstream]
+repository = "https://github.com/maddievision/rosette"
+commit = "dc69bfb862b2386d8c0bfa308615a60b05c1ab39"
+changes = "Built for WebAssembly, with the editor as a separate web module. Every note is ended, steps at a loop's start and after a change play once, and damaged states can't harm."
+
+[[component]]
+name = "farbot"
+license = "MIT"
+url = "https://github.com/hogliux/farbot"
+revision = "0416705394720c12f0d02e55c144e4f69bb06912"
+copyright = ["Copyright (c) 2019 Fabian Renn"]
+paths = ["vendor/farbot"]
+notice = ["vendor/farbot/LICENSE"]
+
+[[component]]
+name = "Fantasque Sans Mono"
+kind = "font"
+license = "OFL-1.1"
+url = "https://github.com/belluzj/fantasque-sans"
+revision = "1.8.0"
+copyright = ["Copyright (c) 2013-2017, Jany Belluz (jany.belluz@hotmail.fr)"]
+paths = ["vendor/fantasque-sans-mono"]
+notice = ["vendor/fantasque-sans-mono/LICENSE.txt"]
+
+[[component]]
+name = "Noto Music"
+kind = "font"
+license = "OFL-1.1"
+url = "https://github.com/notofonts/music"
+revision = "2.004"
+copyright = ["Copyright 2022 The Noto Project Authors (https://github.com/notofonts/music)"]
+note = "only the double flat and the double sharp, enlarged to the height of letters. The editor's own font lacks them, the original gets them from the system"
+paths = ["wclap/fonts/NotoMusic-Accidentals.ttf"]
+notice = ["wclap/licenses/NotoMusic-OFL.txt"]

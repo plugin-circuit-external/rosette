@@ -15,7 +15,10 @@
  */
 
 #include "PluginProcessor.h"
+#if ! ROSETTE_HEADLESS
 #include "PluginEditor.h"
+#endif
+#include <cmath>
 
 //==============================================================================
 RosetteAudioProcessor::RosetteAudioProcessor()
@@ -106,12 +109,39 @@ void RosetteAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
 {
     // Use this method as the place to do any pre-playback
     // initialisation that you need..
+    m_processedMidi.ensureSize(65536);
+    reset();
 }
 
 void RosetteAudioProcessor::releaseResources()
 {
     // When playback stops, you can use this as an opportunity to free up any
     // spare memory, etc.
+}
+
+void RosetteAudioProcessor::reset()
+{
+    // The next block ends the notes that sound and starts again
+    m_pbState.endNotes = true;
+}
+
+void RosetteAudioProcessor::endNotes(int sampleNum)
+{
+    for (int channel = 0; channel < 16; ++channel) {
+        auto &notes = m_pbState.soundingNotes[channel];
+        for (int note = 0; notes.any() && note < 128; ++note) {
+            if (notes[note]) m_processedMidi.addEvent(juce::MidiMessage::noteOff(channel + 1, note), sampleNum);
+            notes[note] = false;
+        }
+    }
+    // All notes off
+    m_processedMidi.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), sampleNum);
+}
+
+void RosetteAudioProcessor::addEvent(const juce::MidiMessage &message, int sampleNum)
+{
+    m_processedMidi.addEvent(message, sampleNum);
+    m_pbState.soundingNotes[message.getChannel() - 1][message.getNoteNumber()] = message.isNoteOn();
 }
 
 #ifndef JucePlugin_PreferredChannelConfigurations
@@ -143,9 +173,9 @@ bool RosetteAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
 void RosetteAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
     farbot::RealtimeObject<roset::PlaybackEventList, farbot::RealtimeObjectOptions::nonRealtimeMutatable>::ScopedAccess<farbot::ThreadType::realtime> eventList(m_playbackEventsRT);
-    if (m_pbState.eventsInvalidated.load()) {
+    if (m_pbState.eventsVersion != eventList->version) {
+        m_pbState.eventsVersion = eventList->version;
         m_pbState.needsResync = true;
-        m_pbState.eventsInvalidated.store(false);
     }
     
     roset::HostPlaybackState newHostPlaybackState{};
@@ -155,13 +185,18 @@ void RosetteAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     newHostPlaybackState.bufferSize = sampleCount;
     newHostPlaybackState.sampleRate = sampleRate;
     buffer.clear();
-    juce::MidiBuffer processedMidi;
+    auto &processedMidi = m_processedMidi;
+    processedMidi.clear();
+    if (m_pbState.endNotes.exchange(false) && m_pbState.isPlaying) {
+        m_pbState.isPlaying = false;
+        endNotes(0);
+    }
     
     roset::PPQ beatLength{};
     roset::PPQ basePPQ{};
     
     const auto playhead = getPlayHead();
-    const auto pos = playhead->getPosition();
+    const auto pos = playhead != nullptr ? playhead->getPosition() : juce::Optional<juce::AudioPlayHead::PositionInfo>{};
     auto eventCount = eventList->size;
     if (pos.hasValue()) {
         
@@ -181,130 +216,78 @@ void RosetteAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
             newHostPlaybackState.cycleStart = loopPoints.ppqStart;
             newHostPlaybackState.cycleEnd = loopPoints.ppqEnd;
         }
+    }
+    
+    const bool canPlay = pos.hasValue() && pos->getIsPlaying() && pos->getPpqPosition().hasValue() && std::isfinite(basePPQ)
+        && pos->getBpm().hasValue() && std::isfinite(newHostPlaybackState.bpm) && newHostPlaybackState.bpm > 0 && sampleRate > 0;
+    
+    if (!m_pbState.isPlaying && canPlay) {
+        // begin playback
+        m_pbState.isPlaying = true;
+        m_pbState.needsResync = true;
+    } else if (m_pbState.isPlaying && !canPlay) {
+        m_pbState.isPlaying = false;
+        m_pbState.listPos = 0;
+        m_pbState.lastPPQ = 0;
+        endNotes(0);
+    }
+    
+    if (m_pbState.isPlaying) {
+        const auto samplesPerBeat = 60.0 / newHostPlaybackState.bpm * sampleRate;
+        beatLength = sampleCount / samplesPerBeat;
         
-        
-        
-        if (!m_pbState.isPlaying && pos->getIsPlaying() && pos->getPpqPosition().hasValue()) {
-            m_pbState.listPos = 0;
-            //            m_lastNote = {};
-            // begin playback
-            m_pbState.lastPPQ = *pos->getPpqPosition();
-            m_pbState.isPlaying = true;
-            m_pbState.needsResync = true;
-        }
-        
-        if (!pos->getIsPlaying() && m_pbState.isPlaying) {
-            m_pbState.isPlaying = false;
-            m_pbState.listPos = 0;
-            m_pbState.lastPPQ = 0;
-            //            if (m_lastNote.hasValue()) {
-            // All notes off
-            processedMidi.addEvent(juce::MidiMessage::controllerEvent(0, 123, 0), 0);
-            //                m_lastNote = {};
-            //            }
-        }
+        // Rounds down, but not by a whole sample because of the last digits of a position that lies on a sample.
+        // What lies on the end of a block belongs to the next one.
+        const auto sampleAt = [samplesPerBeat](roset::PPQ t, roset::PPQ blockStart) {
+            return std::floor((t - blockStart) * samplesPerBeat + 1.0e-3);
+        };
         
         // attempt to detect a seek
-        if (m_pbState.isPlaying && pos->getPpqPosition().hasValue() && pos->getBpm().hasValue()) {
-            auto curPPQ = *pos->getPpqPosition();
-            auto bpm = *pos->getBpm();
-            auto spb = 60.0 / bpm;
-            double secLength = static_cast<double>(sampleCount) / sampleRate;
-            auto beatLength = secLength / spb;
-            if (curPPQ < m_pbState.lastPPQ || curPPQ > m_pbState.lastPPQ + beatLength * 2) {
-                m_pbState.needsResync = true;
-                m_pbState.lastPPQ = curPPQ;
-            }
+        if (basePPQ < m_pbState.lastPPQ || basePPQ > m_pbState.lastPPQ + m_pbState.lastBeatLength * 2) {
+            m_pbState.needsResync = true;
         }
+        m_pbState.lastPPQ = basePPQ;
+        m_pbState.lastBeatLength = beatLength;
         
-        if (m_pbState.isPlaying && m_pbState.needsResync) {
+        if (m_pbState.needsResync) {
             m_pbState.needsResync = false;
-            //            if (m_lastNote.hasValue()) {
-            // All notes off
-            processedMidi.addEvent(juce::MidiMessage::controllerEvent(0, 123, 0), 0);
-            //            m_lastNote = {};
-            //            }
+            endNotes(0);
             
             // skip event
             m_pbState.listPos = 0;
-            while (m_pbState.listPos < eventCount && eventList->at(m_pbState.listPos).ppq < m_pbState.lastPPQ) {
+            while (m_pbState.listPos < eventCount && sampleAt(eventList->at(m_pbState.listPos).ppq, basePPQ) < 0) {
                 ++m_pbState.listPos;
             }
         }
         
-        
-        if (m_pbState.isPlaying && pos->getPpqPosition().hasValue() && pos->getBpm().hasValue()) {
-            m_pbState.lastPPQ = *pos->getPpqPosition();
-            auto bpm = *pos->getBpm();
-            auto spb = 60.0 / bpm;
-            double secLength = static_cast<double>(sampleCount) / sampleRate;
-            beatLength = secLength / spb;
-            auto maxT = m_pbState.lastPPQ + beatLength;
-            double cycleStart = 0;
-            double cycleEnd = 0;
-            double maxTAfterLoop = 0;
-            double minTAfterLoop = 0;
-            if (pos->getLoopPoints().hasValue()) {
-                auto loopPoints = *pos->getLoopPoints();
-                cycleStart = loopPoints.ppqStart;
-                cycleEnd = loopPoints.ppqEnd;
-            }
-            bool processCycleLoop = false;
-            
-            // TODO(ruby): Note this is buggy!!! Especially if the host plays past the cycle
-            if (pos->getIsLooping() && maxT >= cycleEnd && (cycleEnd - maxT < beatLength)) {
-                // if it's past the sample buffer size we assume the host is playing past the cycle
-                processCycleLoop = true;
-                maxTAfterLoop = cycleStart + (maxT - cycleEnd);
-                minTAfterLoop = cycleStart - (cycleEnd - m_pbState.lastPPQ);
-            }
-            
-            while (m_pbState.listPos < eventCount && (processCycleLoop ? eventList->at(m_pbState.listPos).ppq < cycleEnd : eventList->at(m_pbState.listPos).ppq <= maxT)) {
+        // Plays the events before a sample of this block, which starts at blockStart
+        const auto playUntil = [&](double endSample, roset::PPQ blockStart) {
+            while (m_pbState.listPos < eventCount) {
                 const auto &ev = eventList->at(m_pbState.listPos);
-                auto t = ev.ppq;
-                auto sampleNum = (t - m_pbState.lastPPQ) * spb * sampleRate;
-                processedMidi.addEvent(ev.midiEvent, sampleNum);
-                
-                //                if (m_lastNote.hasValue()) {
-                //                    processedMidi.addEvent(juce::MidiMessage::noteOff(0, *m_lastNote), sampleNum);
-                //                    m_lastNote = {};
-                //                }
-                //                if (!ev.isOff) {
-                //                    auto m = juce::MidiMessage::noteOn(0, ev.note, static_cast<juce::uint8>(127));
-                //                    processedMidi.addEvent(m, sampleNum);
-                //                    m_lastNote = ev.note;
-                //                }
+                const auto sampleNum = sampleAt(ev.ppq, blockStart);
+                if (sampleNum >= endSample) break;
+                addEvent(ev.midiEvent, static_cast<int>(std::max(0.0, sampleNum)));
                 ++m_pbState.listPos;
             }
+        };
+        
+        // If the cycle's end isn't in this block, the host starts the next one at the cycle's start or plays past the cycle
+        const auto cycleStart = newHostPlaybackState.cycleStart;
+        const auto cycleEnd = newHostPlaybackState.cycleEnd;
+        const auto cycleEndSample = sampleAt(cycleEnd, basePPQ);
+        if (newHostPlaybackState.hasCycle && cycleEnd > cycleStart && cycleEndSample > 0 && cycleEndSample < sampleCount) {
+            playUntil(cycleEndSample, basePPQ);
+            endNotes(static_cast<int>(cycleEndSample));
             
-            if (processCycleLoop) {
-                m_pbState.listPos = 0;
-                while (m_pbState.listPos < eventCount && eventList->at(m_pbState.listPos).ppq < cycleStart) {
-                    ++m_pbState.listPos;
-                }
-                
-                processedMidi.addEvent(juce::MidiMessage::controllerEvent(0, 123, 0), (cycleEnd - m_pbState.lastPPQ) * spb * sampleRate);
-                //                m_lastNote = {};
-                
-                while (m_pbState.listPos < eventCount && eventList->at(m_pbState.listPos).ppq <= maxTAfterLoop) {
-                    const auto &ev = eventList->at(m_pbState.listPos);
-                    auto t = ev.ppq;
-                    auto sampleNum = (t - minTAfterLoop) * spb * sampleRate;
-                    processedMidi.addEvent(ev.midiEvent, sampleNum);
-                    
-                    //                    if (m_lastNote.hasValue()) {
-                    //                        processedMidi.addEvent(juce::MidiMessage::noteOff(0, *m_lastNote), sampleNum);
-                    //                        m_lastNote = {};
-                    //                    }
-                    //                    if (!ev.isOff) {
-                    //                        auto m = juce::MidiMessage::noteOn(0, ev.note, static_cast<juce::uint8>(127));
-                    //                        processedMidi.addEvent(m, sampleNum);
-                    //                        m_lastNote = ev.note;
-                    //                    }
-                    ++m_pbState.listPos;
-                }
-                m_pbState.lastPPQ = minTAfterLoop;
+            const auto minTAfterLoop = cycleStart - (cycleEnd - basePPQ);
+            m_pbState.listPos = 0;
+            while (m_pbState.listPos < eventCount && sampleAt(eventList->at(m_pbState.listPos).ppq, minTAfterLoop) < cycleEndSample) {
+                ++m_pbState.listPos;
             }
+            playUntil(sampleCount, minTAfterLoop);
+            m_pbState.lastPPQ = minTAfterLoop;
+        } else {
+            playUntil(sampleCount, basePPQ);
         }
     }
     
@@ -314,7 +297,7 @@ void RosetteAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         const auto time = metadata.samplePosition;
         processedMidi.addEvent(message, time);
         
-        int statusBase = message.getChannel();
+        int statusBase = message.getChannel() - 1;
         
         roset::PPQ ts = basePPQ + (static_cast<double>(metadata.samplePosition) / static_cast<double>(sampleCount)) * beatLength;
         if (message.isNoteOn()) {
@@ -336,8 +319,7 @@ void RosetteAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     }
     
     midiMessages.swapWith(processedMidi);
-    farbot::RealtimeObject<roset::HostPlaybackState, farbot::RealtimeObjectOptions::realtimeMutatable>::ScopedAccess<farbot::ThreadType::realtime> hostPlaybackState(m_hostPlaybackStateRT);
-    *hostPlaybackState = newHostPlaybackState;
+    setHostPlaybackState(newHostPlaybackState);
 }
 
 //==============================================================================
@@ -348,7 +330,11 @@ bool RosetteAudioProcessor::hasEditor() const
 
 juce::AudioProcessorEditor* RosetteAudioProcessor::createEditor()
 {
+#if ROSETTE_HEADLESS
+    return nullptr;
+#else
     return new RosetteAudioProcessorEditor (*this);
+#endif
 }
 
 //==============================================================================
@@ -372,6 +358,11 @@ void RosetteAudioProcessor::setStateInformation (const void* data, int sizeInByt
 const roset::HostPlaybackState RosetteAudioProcessor::getHostPlaybackState() {
     farbot::RealtimeObject<roset::HostPlaybackState, farbot::RealtimeObjectOptions::realtimeMutatable>::ScopedAccess<farbot::ThreadType::nonRealtime> hostPlaybackState(m_hostPlaybackStateRT);
     return *hostPlaybackState;
+}
+
+void RosetteAudioProcessor::setHostPlaybackState(const roset::HostPlaybackState &newState) {
+    farbot::RealtimeObject<roset::HostPlaybackState, farbot::RealtimeObjectOptions::realtimeMutatable>::ScopedAccess<farbot::ThreadType::realtime> hostPlaybackState(m_hostPlaybackStateRT);
+    *hostPlaybackState = newState;
 }
 
 //==============================================================================
@@ -493,28 +484,24 @@ void RosetteAudioProcessor::updatePlaybackData() {
     }
     
     roset::rat cT{};
-    roset::PlaybackEventList pbEvents{};
+    std::vector<roset::PlaybackEvent> events{};
     
     for (const auto &[addrT, ev] : orderedEvents) {
         const auto &[addr, t] = addrT;
         roset::PPQ ppq = t.toFloat();
         auto &chanCtrl = m_render.chanCtrl.at(addr.channelIndex);
-        int midiChannel = addr.channelIndex % 16; // TODO(ruby): These will be reassignable.
+        int midiChannel = addr.channelIndex % 16 + 1; // TODO(ruby): These will be reassignable.
         if (addr.type == roset::Scope::NOTE) {
             auto &noteCtrl = chanCtrl.noteCtrl.at(addr.noteIndex);
             if (ev.type == roset::EventType::Note || ev.type == roset::EventType::Off) {
                 if (noteCtrl.lastNote.hasValue()) {
-                    if (!pbEvents.push({.ppq = ppq, .midiEvent = juce::MidiMessage::noteOff(midiChannel, *noteCtrl.lastNote) })) {
-                        break;
-                    }
+                    events.push_back({.ppq = ppq, .midiEvent = juce::MidiMessage::noteOff(midiChannel, *noteCtrl.lastNote) });
                     noteCtrl.lastNote = {};
                 }
             }
             
-            if (ev.type == roset::EventType::Note) {
-                if (!pbEvents.push({.ppq = ppq, .midiEvent = juce::MidiMessage::noteOn(midiChannel, ev.noteNumber, ev.shadowData.volAmt) })) {
-                    break;
-                };
+            if (ev.type == roset::EventType::Note && juce::isPositiveAndBelow(ev.noteNumber, 128)) {
+                events.push_back({.ppq = ppq, .midiEvent = juce::MidiMessage::noteOn(midiChannel, ev.noteNumber, ev.shadowData.volAmt) });
                 noteCtrl.lastNote = ev.noteNumber;
             }
         }
@@ -523,9 +510,24 @@ void RosetteAudioProcessor::updatePlaybackData() {
         cT = t;
     }
     
+    // A note that starts must not be ended by another column's same note that ends there
+    std::stable_sort(events.begin(), events.end(), [](const auto &a, const auto &b) {
+        return a.ppq < b.ppq || (a.ppq == b.ppq && a.midiEvent.isNoteOff() && !b.midiEvent.isNoteOff());
+    });
+    
+    auto pbEvents = std::make_unique<roset::PlaybackEventList>();
+    for (const auto &ev : events) {
+        if (!pbEvents->push(ev)) break;
+    }
+    
+    // Moving the cursor saves a state, too: only a change of the notes may interrupt them
+    auto &current = m_pbData.events;
+    if (current.version > 0 && pbEvents->hasSameEvents(current)) return;
+    pbEvents->version = current.version + 1;
+    current = *pbEvents;
+    
     farbot::RealtimeObject<roset::PlaybackEventList, farbot::RealtimeObjectOptions::nonRealtimeMutatable>::ScopedAccess<farbot::ThreadType::nonRealtime> eventList(m_playbackEventsRT);
-    *eventList = pbEvents;
-    m_pbState.eventsInvalidated = true;
+    *eventList = *pbEvents;
 }
 
 roset::Sheet &RosetteAudioProcessor::getSheet() {

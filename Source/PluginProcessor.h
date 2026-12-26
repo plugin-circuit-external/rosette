@@ -40,6 +40,7 @@ class RosetteAudioProcessor  : public juce::AudioProcessor
     //==============================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
+    void reset() override;
     
 #ifndef JucePlugin_PreferredChannelConfigurations
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
@@ -71,6 +72,7 @@ class RosetteAudioProcessor  : public juce::AudioProcessor
     void setStateInformation (const void* data, int sizeInBytes) override;
     
     const roset::HostPlaybackState getHostPlaybackState();
+    void setHostPlaybackState(const roset::HostPlaybackState &newState);
     roset::PluginData &getPluginData();
     const roset::PluginData &getPluginData() const;
     roset::PluginCache &getPluginCache();
@@ -99,6 +101,10 @@ class RosetteAudioProcessor  : public juce::AudioProcessor
 //    juce::Optional<int> m_lastNote{};
 //    int m_playerPos{};
 //    double lastPosition{};
+    
+    juce::MidiBuffer m_processedMidi;
+    void endNotes(int sampleNum);
+    void addEvent(const juce::MidiMessage &message, int sampleNum);
     
     void updateShadow();
     void updatePlaybackData();

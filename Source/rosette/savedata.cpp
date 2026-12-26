@@ -24,18 +24,27 @@ constexpr int MAX_ROSEVER = 0;
 
 void PluginData::readState(juce::MemoryBlock& data) {
     reset();
-    
+    if (!readBlocks(data)) {
+        reset();
+    }
+}
+
+// False if it isn't one of our states or is damaged
+bool PluginData::readBlocks(juce::MemoryBlock& data) {
+    const auto isWithin = [](int value, int min, int max) { return value >= min && value <= max; };
+    constexpr int maxBeat = 100000;
+
     // TODO(ruby) Error results
     
     if (data.getSize() < 4) {
-        return;
+        return false;
     }
 
     juce::MemoryInputStream stream(data, false);
     char header[4];
     stream.read(header, 4);
     if (std::strncmp(header, "RSET", 4) != 0) {
-        return;
+        return false;
     }
     auto fileSizeOffset = stream.getPosition();
     auto fileSize = stream.readInt();
@@ -43,17 +52,17 @@ void PluginData::readState(juce::MemoryBlock& data) {
     
     stream.read(header, 4);
     if (std::strncmp(header, "VERS", 4) != 0) {
-        return;
+        return false;
     }
 
     auto verSize = stream.readInt();
     if (verSize != 4) {
-        return;
+        return false;
     }
     
     int roseVer = stream.readInt();
     if (roseVer < MIN_ROSEVER || roseVer > MAX_ROSEVER) {
-        return;
+        return false;
     }
     
     while (!stream.isExhausted() && stream.getPosition() < fileMax - 8) {
@@ -61,33 +70,37 @@ void PluginData::readState(juce::MemoryBlock& data) {
         auto blockSize = stream.readInt();
         if (std::strncmp(header, "WSIZ", 4) == 0) {
             if (blockSize != 8) {
-                return;
+                return false;
             }
             auto width = stream.readInt();
             auto height = stream.readInt();
-            editorState.windowSize = juce::Rectangle<int>(width, height);
+            if (isWithin(width, 1, 8192) && isWithin(height, 1, 8192)) {
+                editorState.windowSize = juce::Rectangle<int>(width, height);
+            }
         } else if (std::strncmp(header, "DIVS", 4) == 0) {
             if (blockSize != 8) {
-                return;
+                return false;
             }
             auto div = stream.readInt();
             auto step = stream.readInt();
-            editorState.division = rat(1, div);
-            editorState.step = step;
+            editorState.division = rat(1, std::clamp(div, 1, 192));
+            editorState.step = std::clamp(step, 1, 32);
         } else if (std::strncmp(header, "INPT", 4) == 0) {
             if (blockSize != 8) {
-                return;
+                return false;
             }
-            editorState.octave = stream.readInt();
-            editorState.instrument = stream.readInt();
+            editorState.octave = std::clamp(stream.readInt(), 0, 11);
+            editorState.instrument = std::clamp(stream.readInt(), 0, 127);
         } else if (std::strncmp(header, "CURS", 4) == 0) {
             if (blockSize != 12) {
-                return;
+                return false;
             }
             auto col = stream.readInt();
             auto num = stream.readInt();
             auto den = stream.readInt();
-            editorState.position = { .col = col, .row = rat(num, den) };
+            if (rat row(num, den); row >= rat(0) && row <= rat(maxBeat)) {
+                editorState.position = { .col = col, .row = row };
+            }
         } else if (std::strncmp(header, "SHEE", 4) == 0) {
             sheet.clear();
             auto columnCount = stream.readInt();
@@ -97,6 +110,9 @@ void PluginData::readState(juce::MemoryBlock& data) {
                 auto channelIndex = stream.readInt();
                 auto noteIndex = stream.readInt();
                 auto index = stream.readInt();
+                if (stream.isExhausted() || !isWithin(static_cast<int>(type), 0, 2) || !isWithin(channelIndex, 0, 97) || !isWithin(noteIndex, 0, 97) || !isWithin(index, 0, 97)) {
+                    return false;
+                }
                 ColAddress addr{.type = type, .channelIndex = channelIndex, .noteIndex = noteIndex, .index = index};
                 auto &col = sheet.getOrInsert(addr);
                 
@@ -106,6 +122,9 @@ void PluginData::readState(juce::MemoryBlock& data) {
                     auto num = stream.readInt();
                     auto den = stream.readInt();
                     rat t(num, den);
+                    if (stream.isExhausted() || !(t >= rat(0) && t <= rat(maxBeat))) {
+                        return false;
+                    }
                     
                     EventType type = static_cast<EventType>(stream.readInt());
                     juce::Optional<SheetEvent> ev{};
@@ -113,38 +132,44 @@ void PluginData::readState(juce::MemoryBlock& data) {
                     switch (type) {
                         case EventType::Off: {
                             if (eventSize != 0) {
-                                return;
+                                return false;
                             }
                             ev = SheetEvent::off();
                             break;
                         }
                         case EventType::Note: {
                             if (eventSize != 8) {
-                                return;
+                                return false;
                             }
                             auto noteNumber = stream.readShort();
                             auto displayStyle = stream.readShort();
                             auto instrument = stream.readInt();
+                            if (!isWithin(noteNumber, 0, 255) || !isWithin(displayStyle, 0, 3)) {
+                                return false;
+                            }
                             ev = SheetEvent::note(noteNumber, instrument, displayStyle);
                             break;
                         }
                         case EventType::Effect: {
                             if (eventSize != 16) {
-                                return;
+                                return false;
                             }
                             EffectType effType = static_cast<EffectType>(stream.readInt());
                             auto effSize = stream.readInt();
                             if (effSize != 8) {
-                                return;
+                                return false;
                             }
                             auto param1 = stream.readInt();
                             auto param2 = stream.readInt();
                             
+                            if (effType != EffectType::Volume && effType != EffectType::Pan) {
+                                return false;
+                            }
                             ev = SheetEvent::effect(effType, param1, param2);
                             break;
                         }
                         default: {
-                            return;
+                            return false;
                             //                        auto pos = stream.getPosition() + eventSize;
                             //                        stream.setPosition(pos);
                         }
@@ -156,6 +181,12 @@ void PluginData::readState(juce::MemoryBlock& data) {
             }
         }
     }
+    
+    if (sheet.columns.empty()) {
+        return false;
+    }
+    editorState.position.col = std::clamp(editorState.position.col, 0, static_cast<int>(sheet.columnCount()) - 1);
+    return true;
 }
 void PluginData::saveState(juce::MemoryBlock& data) {
     juce::MemoryOutputStream stream(data, false);

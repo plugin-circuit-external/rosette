@@ -16,7 +16,11 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <format>
+#include <limits>
 #include <numeric>
 #include <string>
 
@@ -26,10 +30,29 @@ namespace roset {
     int num;
     int den;
 
-    rat(int n, int d) {
-      int gcd = std::gcd(d, n);
-      this->num = n / gcd;
-      this->den = d / gcd;
+    // 64 bits, because sums of different divisions soon need more than 32 on the way
+    rat(std::int64_t n, std::int64_t d) {
+      if (d == 0) {
+        n = 0;
+        d = 1;
+      } else if (d < 0) {
+        n = -n;
+        d = -d;
+      }
+      if (reduce(n, d); d > maxDen) {
+        n = std::llround((double) n / (double) d * 40320.0);
+        d = 40320;
+        reduce(n, d);
+      }
+      this->num = (int) std::clamp<std::int64_t>(n, -std::numeric_limits<int>::max(), std::numeric_limits<int>::max());
+      this->den = (int) d;
+    }
+
+    static constexpr int maxDen = 1 << 20;
+    static void reduce(std::int64_t& n, std::int64_t& d) {
+      const auto gcd = std::gcd(d, n);
+      n /= gcd;
+      d /= gcd;
     }
 
     rat(int n)
@@ -56,17 +79,11 @@ namespace roset {
     bool operator==(const rat& b) const { return num == b.num && den == b.den; }
 
     bool operator<(const rat& b) const {
-      int lcm = std::lcm(den, b.den);
-      int aNum = num * (lcm / den);
-      int bNum = b.num * (lcm / b.den);
-      return aNum < bNum;
+      return (std::int64_t) num * b.den < (std::int64_t) b.num * den;
     }
 
     bool operator>(const rat& b) const {
-      int lcm = std::lcm(den, b.den);
-      int aNum = num * (lcm / den);
-      int bNum = b.num * (lcm / b.den);
-      return aNum > bNum;
+      return (std::int64_t) num * b.den > (std::int64_t) b.num * den;
     }
 
     bool operator>=(const rat& b) const { return *this == b || *this > b; }
@@ -74,22 +91,22 @@ namespace roset {
     bool operator<=(const rat& b) const { return *this == b || *this < b; }
 
     friend rat operator+(const rat& a, const rat& b) {
-      int lcm = std::lcm(a.den, b.den);
-      int aNum = a.num * (lcm / a.den);
-      int bNum = b.num * (lcm / b.den);
+      std::int64_t lcm = std::lcm<std::int64_t, std::int64_t>(a.den, b.den);
+      std::int64_t aNum = a.num * (lcm / a.den);
+      std::int64_t bNum = b.num * (lcm / b.den);
       return rat(aNum + bNum, lcm);
     }
 
     friend rat operator-(const rat& a, const rat& b) {
-      int lcm = std::lcm(a.den, b.den);
-      int aNum = a.num * (lcm / a.den);
-      int bNum = b.num * (lcm / b.den);
+      std::int64_t lcm = std::lcm<std::int64_t, std::int64_t>(a.den, b.den);
+      std::int64_t aNum = a.num * (lcm / a.den);
+      std::int64_t bNum = b.num * (lcm / b.den);
       return rat(aNum - bNum, lcm);
     }
 
-    friend rat operator*(const rat& a, const rat& b) { return rat(a.num * b.num, a.den * b.den); }
+    friend rat operator*(const rat& a, const rat& b) { return rat((std::int64_t) a.num * b.num, (std::int64_t) a.den * b.den); }
 
-    friend rat operator/(const rat& a, const rat& b) { return rat(a.num * b.den, a.den * b.num); }
+    friend rat operator/(const rat& a, const rat& b) { return rat((std::int64_t) a.num * b.den, (std::int64_t) a.den * b.num); }
 
     friend rat operator+=(rat& a, const rat& b) {
       a = a + b;

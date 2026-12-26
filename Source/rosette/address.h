@@ -18,6 +18,7 @@
 #include "enum.h"
 #include "rational.h"
 #include <string>
+#include <vector>
 #include <format>
 #include "channel.h"
 #include <cstddef>
