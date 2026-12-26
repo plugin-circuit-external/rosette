@@ -3,6 +3,7 @@ title = "rosette"
 description = "Tracker that sends MIDI notes"
 authors = ["Maddie Lim"]
 license = "GPL-3.0-or-later"
+state_only = true
 
 [upstream]
 repository = "https://github.com/maddievision/rosette"
